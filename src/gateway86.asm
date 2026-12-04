@@ -123,6 +123,7 @@ HDD_MAX_DRIVES      equ 2
 HDD_CPM_SYS         equ 70h
 HDD_SCAN_BUF        equ 0C000h       ; INIT-only, before HDD ALVs are cleared
 HDD_BOUNCE_OFF      equ 2000h        ; 3000:2000, below native stack at 4000h
+FDD_BOUNCE_SEG      equ 3400h        ; physical 34000..35DFF, above native stack
 
 CACHE_META_SEG      equ 0B800h
 CACHE_META_SIZE     equ 16
@@ -1538,16 +1539,12 @@ cache_io_run:
         mov     [cs:io_cmd],ah
 
 .retry:
-        xor     bx,bx
-        mov     bl,[cs:io_slot]
-        shl     bx,1
-        mov     ax,[cs:cache_slot_segs+bx]
-        xor     bx,bx
-        mov     bl,[cs:io_start]
-        mov     cl,5
-        shl     bx,cl
-        add     ax,bx
-        mov     es,ax
+        cmp byte [cs:io_write], 0
+        je .dma
+        call cache_copy_run
+.dma:
+        mov ax, FDD_BOUNCE_SEG
+        mov es, ax
         xor     bp,bp
 
         xor     bx,bx
@@ -1577,8 +1574,43 @@ cache_io_run:
         stc
         ret
 .ok:
+        cmp byte [cs:io_write], 0
+        jne .success
+        call cache_copy_run
+.success:
         clc
         ret
+
+; Copy exactly the requested sector run using CPU accesses only.
+; The BIOS transfer always uses conventional RAM; the GVRAM address
+; is never passed to INT 1Bh. Recompute the address after BIOS calls.
+cache_copy_run:
+        push ds
+        xor bx, bx
+        mov bl, [cs:io_slot]
+        shl bx, 1
+        mov ax, [cs:cache_slot_segs + bx]
+        xor bx, bx
+        mov bl, [cs:io_start]
+        mov cl, 5
+        shl bx, cl
+        add ax, bx
+        mov dx, FDD_BOUNCE_SEG
+        cmp byte [cs:io_write], 0
+        jne .copy
+        xchg ax, dx
+.copy:
+        mov ds, ax
+        mov es, dx
+        xor si, si
+        xor di, di
+        mov ch, [cs:io_count]
+        xor cl, cl
+        cld
+        rep movsw
+        pop ds
+        ret
+
 
 cache_sync:
         push    bx
